@@ -306,12 +306,12 @@ const Auth = {
                                 <input type="text" id="reg-nombre" class="input-field" placeholder="Ej: María" required oninput="Auth.updateEmailAutomatico()">
                             </div>
                             <div class="input-group">
-                                <label>Apellido Paterno <span class="required">*</span></label>
-                                <input type="text" id="reg-ape-pat" class="input-field" placeholder="Ej: García" required oninput="Auth.updateEmailAutomatico()">
+                                <label>Apellido Paterno <small class="text-muted">(opcional)</small></label>
+                                <input type="text" id="reg-ape-pat" class="input-field" placeholder="Ej: García" oninput="Auth.updateEmailAutomatico()">
                             </div>
                             <div class="input-group">
-                                <label>Apellido Materno <span class="required">*</span></label>
-                                <input type="text" id="reg-ape-mat" class="input-field" placeholder="Ej: López" required oninput="Auth.updateEmailAutomatico()">
+                                <label>Apellido Materno <small class="text-muted">(opcional)</small></label>
+                                <input type="text" id="reg-ape-mat" class="input-field" placeholder="Ej: López" oninput="Auth.updateEmailAutomatico()">
                             </div>
                         </div>
 
@@ -473,12 +473,10 @@ const Auth = {
             emailEl.value = matricula ? (matricula + '@itsx.edu.mx').toLowerCase() : '';
             emailEl.readOnly = !!matricula;
         } else if (rol === 'maestro') {
-            // Regla Docente: primer_nombre.inicial_pat+inicial_mat@xalapa.tecnm.mx
-            if (nombre && apePat && apeMat) {
-                const primerNombre = nombre.split(' ')[0].toLowerCase();
-                const inicialPat = apePat[0].toLowerCase();
-                const inicialMat = apeMat[0].toLowerCase();
-                emailEl.value = `${primerNombre}.${inicialPat}${inicialMat}@xalapa.tecnm.mx`;
+            // Regla Docente: primer_nombre.iniciales_apellidos@xalapa.tecnm.mx (apellidos opcionales)
+            const generado = Validators.generarEmailDocente(nombre, apePat, apeMat);
+            if (generado) {
+                emailEl.value = generado;
                 emailEl.readOnly = true;
             } else {
                 emailEl.value = '';
@@ -578,8 +576,7 @@ const Auth = {
         const nombre = document.getElementById('reg-nombre').value.trim();
         const apePat = document.getElementById('reg-ape-pat').value.trim();
         const apeMat = document.getElementById('reg-ape-mat').value.trim();
-        const nombreCompleto = `${nombre} ${apePat} ${apeMat}`.trim();
-        
+
         const email = document.getElementById('reg-email').value.trim();
         const password = document.getElementById('reg-password').value;
         const password2 = document.getElementById('reg-password2').value;
@@ -592,8 +589,10 @@ const Auth = {
 
         errorDiv.style.display = 'none';
 
-        if (!Validators.soloLetras(nombre) || !Validators.soloLetras(apePat) || !Validators.soloLetras(apeMat)) {
-            errorDiv.textContent = 'El nombre y apellidos solo deben contener letras.';
+        // Solo el nombre es obligatorio; los apellidos se incluyen si se capturaron
+        const { nombreCompleto, error: nombreError } = Validators.nombreCompleto(nombre, apePat, apeMat);
+        if (nombreError) {
+            errorDiv.textContent = nombreError;
             errorDiv.style.display = 'block';
             return;
         }

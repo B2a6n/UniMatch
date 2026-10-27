@@ -20,4 +20,9 @@ public interface MensajeRepository extends JpaRepository<Mensaje, Long> {
      */
     List<Mensaje> findByRemitenteIdAndDestinatarioIdOrRemitenteIdAndDestinatarioIdOrderByFechaAsc(
             Long r1, Long d1, Long r2, Long d2);
+
+    /**
+     * Todos los mensajes donde participa el usuario (como remitente o destinatario), del más reciente al más antiguo.
+     */
+    List<Mensaje> findByRemitenteIdOrDestinatarioIdOrderByFechaDesc(Long remitenteId, Long destinatarioId);
 }

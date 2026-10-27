@@ -42,10 +42,17 @@ const App = {
             try {
                 const result = await API.get('/auth/me');
                 App.currentUser = result;
+                API.setStoredUser(result);
             } catch (e) {
-                // Token inválido o expirado
-                API.clearToken();
-                App.currentUser = null;
+                if (e.status === 401 || e.status === 404) {
+                    // Token inválido, expirado o usuario eliminado
+                    API.clearToken();
+                    App.currentUser = null;
+                } else {
+                    // Servidor inaccesible (p. ej. arrancando en frío): se conserva la sesión local
+                    App.currentUser = storedUser;
+                    showToast(e.message, 'error');
+                }
             }
         }
 

@@ -56,6 +56,10 @@ public class Project {
     @Builder.Default
     private String estado = "activo";
 
+    // Se cierra automáticamente cuando el cupo del equipo se llena (null en registros antiguos = abierta)
+    @Builder.Default
+    private Boolean convocatoriaAbierta = true;
+
     // --- Información del Director (quien crea el proyecto) ---
     private Long directorId;
     private String directorNombre;
@@ -72,4 +76,20 @@ public class Project {
     private String resultadoTipo; // Tipo de resultado (tesis, software, etc.)
     @Column(length = 1000)
     private String resultadoConclusiones; // Conclusiones finales del proyecto
+
+    public boolean estaActivo() {
+        return "activo".equals(estado);
+    }
+
+    public boolean aceptaSolicitudes() {
+        return estaActivo() && !Boolean.FALSE.equals(convocatoriaAbierta);
+    }
+
+    /**
+     * Número de colaboradores que se pueden aceptar. El tamaño del equipo incluye al director,
+     * por eso un equipo de 4 integrantes admite 3 colaboradores. Sin tamaño definido no hay límite.
+     */
+    public int cupoColaboradores() {
+        return tamanoEquipo == null ? Integer.MAX_VALUE : Math.max(0, tamanoEquipo - 1);
+    }
 }

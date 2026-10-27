@@ -17,9 +17,10 @@ public class WebConfig implements WebMvcConfigurer {
     // Define de dónde se servirán los archivos estáticos
     @Override
     public void addResourceHandlers(ResourceHandlerRegistry registry) {
-        // Servir archivos desde la raíz del proyecto y las carpetas resources/static y resources/public
+        // Servir solo resources/static y resources/public. No se expone "file:./" porque publicaría
+        // el código fuente y los archivos .properties de la raíz del proyecto.
         registry.addResourceHandler("/**")
-                .addResourceLocations("file:./", "classpath:/static/", "classpath:/public/");
+                .addResourceLocations("classpath:/static/", "classpath:/public/");
     }
 
     // Define las redirecciones de vista

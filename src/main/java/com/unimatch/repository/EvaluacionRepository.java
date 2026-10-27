@@ -19,4 +19,9 @@ public interface EvaluacionRepository extends JpaRepository<Evaluacion, Long> {
      * Útil para mostrar el historial de reseñas en el perfil.
      */
     List<Evaluacion> findByEvaluadoId(Long evaluadoId);
+
+    /**
+     * Indica si un participante ya fue evaluado en un proyecto (evita evaluaciones duplicadas).
+     */
+    boolean existsByProyectoIdAndEvaluadoId(Long proyectoId, Long evaluadoId);
 }

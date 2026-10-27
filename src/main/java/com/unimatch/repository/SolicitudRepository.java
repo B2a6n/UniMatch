@@ -29,6 +29,11 @@ public interface SolicitudRepository extends JpaRepository<Solicitud, Long> {
     List<Solicitud> findByProyectoIdAndEstado(Long proyectoId, String estado);
 
     /**
+     * Cuenta las solicitudes de un proyecto en un estado (ej. aceptadas, para controlar el cupo).
+     */
+    long countByProyectoIdAndEstado(Long proyectoId, String estado);
+
+    /**
      * Lista todas las solicitudes que ha realizado un estudiante.
      */
     List<Solicitud> findBySolicitanteId(Long solicitanteId);

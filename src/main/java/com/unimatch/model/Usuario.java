@@ -6,6 +6,7 @@ package com.unimatch.model;
  * Almacena información personal, académica (matrícula, semestre, carrera),
  * habilidades y estadísticas de participación del usuario.
  */
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.*;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -21,6 +22,9 @@ import java.util.List;
 @AllArgsConstructor
 public class Usuario {
 
+    public static final String ROL_ESTUDIANTE = "estudiante";
+    public static final String ROL_MAESTRO = "maestro";
+
     // ID primario
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -33,11 +37,12 @@ public class Usuario {
     @Column(unique = true)
     private String email;
 
-    // Contraseña del usuario (idealmente encriptada)
+    // Contraseña cifrada con BCrypt. WRITE_ONLY: se recibe en el registro pero nunca se devuelve en las respuestas JSON
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     private String password;
 
-    // Rol dentro de la plataforma ("estudiante" o "maestro")
-    private String rol; 
+    // Rol dentro de la plataforma (ver ROL_ESTUDIANTE / ROL_MAESTRO)
+    private String rol;
 
     // Programa educativo al que pertenece
     private String carrera;
@@ -62,4 +67,8 @@ public class Usuario {
     // Número de proyectos que el usuario ha creado/dirigido
     @Builder.Default
     private Integer dirigidos = 0;
+
+    public boolean esMaestro() {
+        return ROL_MAESTRO.equals(rol);
+    }
 }

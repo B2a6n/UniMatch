@@ -8,8 +8,10 @@
  */
 // Objeto central para todas las comunicaciones con el servidor
 const API = {
-    // URL base del backend en Render
-    BASE_URL: 'https://unimatch-web.onrender.com/api',
+    // URL base del backend: en desarrollo local se usa el mismo servidor; en producción, Render
+    BASE_URL: (typeof location !== 'undefined' && ['localhost', '127.0.0.1'].includes(location.hostname))
+        ? '/api'
+        : 'https://unimatch-web.onrender.com/api',
 
     /**
      * Obtiene el token de autenticación actual del localStorage.
@@ -35,18 +37,28 @@ const API = {
     },
 
     getStoredUser() {
-        const u = localStorage.getItem('unimatch_user');
-        return u ? JSON.parse(u) : null;
+        try {
+            const u = localStorage.getItem('unimatch_user');
+            return u ? JSON.parse(u) : null;
+        } catch (e) {
+            return null; // Dato corrupto en localStorage: se ignora y se pide iniciar sesión
+        }
     },
 
     setStoredUser(user) {
         localStorage.setItem('unimatch_user', JSON.stringify(user));
     },
 
+    // Tiempo máximo de espera por petición. Render "despierta" el servidor en frío (~50 s).
+    REQUEST_TIMEOUT_MS: 60000,
+
     /**
-     * Función genérica para peticiones fetch HTTP.
-     * Incluye automáticamente cabeceras de seguridad, token de Auth y bypass de advertencias de Ngrok.
-     * @param {string} method - GET, POST, PUT, DELETE.
+     * Función genérica para peticiones fetch HTTP con manejo global de errores.
+     * - Adjunta el token de sesión y serializa el cuerpo JSON (POST, PUT, PATCH).
+     * - Aborta si el servidor no responde en REQUEST_TIMEOUT_MS.
+     * - Si el servidor responde 401 con una sesión activa, la cierra y redirige al login.
+     * - Lanza Error con un mensaje legible y la propiedad `status` (0 = sin conexión).
+     * @param {string} method - GET, POST, PUT, PATCH, DELETE.
      * @param {string} endpoint - Ruta relativa del endpoint.
      * @param {Object} data - Datos JSON a enviar (opcional).
      */
@@ -57,42 +69,71 @@ const API = {
         const token = this.getToken();
         if (token) headers['Authorization'] = 'Bearer ' + token;
 
-        const config = { method, headers };
-        if (data && (method === 'POST' || method === 'PUT')) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), this.REQUEST_TIMEOUT_MS);
+        const config = { method, headers, signal: controller.signal };
+        if (data !== null && ['POST', 'PUT', 'PATCH'].includes(method)) {
             config.body = JSON.stringify(data);
         }
 
+        let res;
         try {
-            const res = await fetch(this.BASE_URL + endpoint, config);
-            
-            // Si la respuesta no es OK, intentamos obtener el mensaje de error del JSON
-            if (!res.ok) {
-                let errorMsg = 'Error del servidor';
-                try {
-                    const errorData = await res.json();
-                    errorMsg = errorData.message || errorData.error || errorMsg;
-                } catch (e) {
-                    // Si no es JSON, usamos el statusText o un mensaje genérico según el código
-                    if (res.status === 401) errorMsg = 'No autorizado: Credenciales incorrectas o usuario no encontrado';
-                    else if (res.status === 404) errorMsg = 'Recurso no encontrado';
-                    else errorMsg = `Error del servidor (${res.status})`;
-                }
-                throw new Error(errorMsg);
-            }
-
-            // Para respuestas OK, intentamos parsear JSON
-            try {
-                return await res.json();
-            } catch (e) {
-                // Si la respuesta está vacía o no es JSON pero fue OK (200, 201, 204)
-                if (res.status === 204) return null;
-                return { success: true }; 
-            }
+            res = await fetch(this.BASE_URL + endpoint, config);
         } catch (e) {
-            if (e.message === 'Failed to fetch') {
-                throw new Error('No se pudo conectar al servidor. Verifica que el backend esté corriendo.');
+            const msg = e.name === 'AbortError'
+                ? 'El servidor tardó demasiado en responder. Intenta de nuevo en unos segundos.'
+                : 'No se pudo conectar al servidor. Revisa tu conexión a internet.';
+            throw API._error(msg, 0);
+        } finally {
+            clearTimeout(timer);
+        }
+
+        if (!res.ok) {
+            let errorMsg;
+            try {
+                const errorData = await res.json();
+                errorMsg = errorData.message || errorData.error;
+            } catch (e) {
+                // La respuesta de error no es JSON; se usa un mensaje según el código
             }
-            throw e;
+            if (!errorMsg) {
+                if (res.status === 401) errorMsg = 'No autorizado: inicia sesión de nuevo.';
+                else if (res.status === 403) errorMsg = 'No tienes permiso para realizar esta acción.';
+                else if (res.status === 404) errorMsg = 'Recurso no encontrado';
+                else errorMsg = `Error del servidor (${res.status})`;
+            }
+            if (res.status === 401 && token && !endpoint.startsWith('/auth/login')) {
+                API._handleSessionExpired(errorMsg);
+            }
+            throw API._error(errorMsg, res.status);
+        }
+
+        if (res.status === 204) return null;
+        const text = await res.text();
+        if (!text) return { success: true };
+        try {
+            return JSON.parse(text);
+        } catch (e) {
+            return { success: true };
+        }
+    },
+
+    _error(message, status) {
+        const err = new Error(message);
+        err.status = status;
+        return err;
+    },
+
+    /**
+     * Cierra la sesión local cuando el servidor indica que el token ya no es válido.
+     */
+    _handleSessionExpired(message) {
+        API.clearToken();
+        if (typeof App !== 'undefined' && App.currentUser) {
+            App.currentUser = null;
+            App.renderNavbar();
+            showToast(message || 'Tu sesión expiró. Inicia sesión de nuevo.', 'error');
+            window.location.hash = '#/login';
         }
     },
 
@@ -100,6 +141,7 @@ const API = {
     get(endpoint) { return this.request('GET', endpoint); },
     post(endpoint, data) { return this.request('POST', endpoint, data); },
     put(endpoint, data) { return this.request('PUT', endpoint, data); },
+    patch(endpoint, data) { return this.request('PATCH', endpoint, data); },
     delete(endpoint) { return this.request('DELETE', endpoint); },
 
     /**
@@ -131,20 +173,105 @@ const API = {
 // Utilidades globales: Funciones auxiliares disponibles en toda la app
 // ============================================
 
+const TOAST_DURATION_MS = 3500;
+const TOAST_ACTION_DURATION_MS = 6000;
+
 /**
  * Muestra una notificación temporal flotante en la pantalla.
+ * El mensaje se inserta como texto (nunca como HTML) para evitar inyección de código.
  * @param {string} message - El mensaje a mostrar.
  * @param {string} type - Tipo de notificación ('info', 'success', 'error').
+ * @param {{label: string, onClick: Function}} [action] - Botón opcional (ej. "Deshacer").
  */
-function showToast(message, type = 'info') {
+function showToast(message, type = 'info', action = null) {
     const container = document.getElementById('toast-container');
     if (!container) return;
     const toast = document.createElement('div');
     toast.className = `toast toast-${type}`;
     const icons = { success: '✅', error: '❌', info: 'ℹ️' };
-    toast.innerHTML = `<span>${icons[type] || 'ℹ️'}</span><span>${message}</span>`;
+    const icon = document.createElement('span');
+    icon.textContent = icons[type] || 'ℹ️';
+    const text = document.createElement('span');
+    text.textContent = message;
+    toast.append(icon, text);
+
+    const duration = action ? TOAST_ACTION_DURATION_MS : TOAST_DURATION_MS;
+    if (action) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'toast-action';
+        btn.textContent = action.label;
+        btn.onclick = () => { toast.remove(); action.onClick(); };
+        toast.appendChild(btn);
+        // La animación de salida se retrasa para dar tiempo a pulsar la acción
+        toast.style.animationDelay = `0s, ${(duration - 500) / 1000}s`;
+    }
     container.appendChild(toast);
-    setTimeout(() => toast.remove(), 3500);
+    setTimeout(() => toast.remove(), duration);
+}
+
+/**
+ * Modal de confirmación reutilizable. Devuelve una promesa que se resuelve en true
+ * si el usuario confirma y false si cancela (botón, clic fuera o tecla Escape).
+ * @param {{title: string, message: string, confirmText?: string, cancelText?: string, variant?: string}} opts
+ */
+function confirmDialog({ title, message, confirmText = 'Confirmar', cancelText = 'Cancelar', variant = 'primary' }) {
+    return new Promise(resolve => {
+        const overlay = document.createElement('div');
+        overlay.className = 'modal-overlay';
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-modal', 'true');
+        overlay.innerHTML = `
+            <div class="modal-box">
+                <h3></h3>
+                <p class="text-dim confirm-message"></p>
+                <div class="modal-actions">
+                    <button type="button" class="btn btn-secondary" data-action="cancel"></button>
+                    <button type="button" class="btn btn-${variant}" data-action="confirm"></button>
+                </div>
+            </div>`;
+        overlay.querySelector('h3').textContent = title;
+        overlay.querySelector('.confirm-message').textContent = message;
+        overlay.querySelector('[data-action="cancel"]').textContent = cancelText;
+        overlay.querySelector('[data-action="confirm"]').textContent = confirmText;
+
+        const close = (result) => {
+            document.removeEventListener('keydown', onKey);
+            overlay.remove();
+            resolve(result);
+        };
+        const onKey = (e) => { if (e.key === 'Escape') close(false); };
+        overlay.addEventListener('click', (e) => {
+            if (e.target === overlay) { close(false); return; }
+            const actionBtn = e.target.closest('[data-action]');
+            if (actionBtn) close(actionBtn.dataset.action === 'confirm');
+        });
+        document.addEventListener('keydown', onKey);
+        document.body.appendChild(overlay);
+        requestAnimationFrame(() => overlay.classList.add('active'));
+        overlay.querySelector('[data-action="confirm"]').focus();
+    });
+}
+
+/**
+ * Ejecuta una acción asíncrona mostrando un estado de carga en el botón
+ * (deshabilitado + texto temporal) y evitando dobles clics.
+ * Restaura el botón al terminar, salvo que la acción ya lo haya cambiado (ej. a "Enviado").
+ */
+async function withLoading(btn, loadingText, fn) {
+    if (!btn) return fn();
+    if (btn.disabled) return undefined;
+    const original = btn.innerHTML;
+    btn.disabled = true;
+    btn.textContent = loadingText;
+    try {
+        return await fn();
+    } finally {
+        if (btn.isConnected && btn.textContent === loadingText) {
+            btn.disabled = false;
+            btn.innerHTML = original;
+        }
+    }
 }
 
 /**
@@ -152,7 +279,7 @@ function showToast(message, type = 'info') {
  */
 function getInitials(name) {
     if (!name) return '?';
-    return name.split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 2);
+    return name.trim().split(/\s+/).filter(Boolean).map(w => w[0]).join('').toUpperCase().slice(0, 2) || '?';
 }
 
 /**
@@ -174,14 +301,23 @@ function formatTime(dateStr) {
 }
 
 /**
- * Calcula el porcentaje básico de coincidencia (match) entre dos listas de habilidades
- * usando intersección simple de conjuntos.
+ * Normaliza una lista de habilidades: recorta espacios, pasa a minúsculas y elimina vacíos y repetidos.
+ */
+function normalizeSkills(skills) {
+    if (!Array.isArray(skills)) return [];
+    return [...new Set(skills.filter(s => typeof s === 'string').map(s => s.trim().toLowerCase()).filter(Boolean))];
+}
+
+/**
+ * Calcula el porcentaje de coincidencia (match): habilidades requeridas que el usuario posee.
+ * Usa la misma regla que el backend (MatchingService.calcularMatch) para que los valores coincidan.
  */
 function calcMatch(userSkills, projectSkills) {
-    if (!userSkills || !projectSkills || projectSkills.length === 0) return 0;
-    const userSet = userSkills.map(s => s.toLowerCase());
-    const matches = projectSkills.filter(s => userSet.includes(s.toLowerCase()));
-    return Math.round((matches.length / projectSkills.length) * 100);
+    const required = normalizeSkills(projectSkills);
+    if (required.length === 0) return 0;
+    const own = new Set(normalizeSkills(userSkills));
+    const matches = required.filter(s => own.has(s));
+    return Math.round((matches.length / required.length) * 100);
 }
 
 /**
@@ -233,17 +369,48 @@ function renderStars(n, max = 5) {
     return html;
 }
 
+/**
+ * Escapa texto para insertarlo de forma segura en HTML, incluidas comillas (atributos).
+ */
 function escapeHtml(str) {
-    if (!str) return '';
-    const div = document.createElement('div');
-    div.textContent = str;
-    return div.innerHTML;
+    if (str === null || str === undefined) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
 }
 
 // Validaciones: Colección de utilidades para verificar inputs del usuario
 const Validators = {
     soloLetras(str) {
         return /^[a-zA-ZáéíóúÁÉÍÓÚñÑüÜ\s]+$/.test(str);
+    },
+
+    /**
+     * Construye el nombre completo. El nombre es obligatorio; los apellidos son opcionales.
+     * Devuelve { nombreCompleto } o { error } con el motivo.
+     */
+    nombreCompleto(nombre, apePat, apeMat) {
+        const partes = [nombre, apePat, apeMat].map(p => (p || '').trim().replace(/\s+/g, ' '));
+        if (!partes[0]) return { error: 'El nombre es obligatorio.' };
+        if (partes.some(p => p && !Validators.soloLetras(p))) {
+            return { error: 'El nombre y apellidos solo deben contener letras.' };
+        }
+        return { nombreCompleto: partes.filter(Boolean).join(' ') };
+    },
+
+    /**
+     * Genera el correo docente: primer_nombre.iniciales_apellidos@xalapa.tecnm.mx.
+     * Funciona sin apellidos y quita acentos/ñ para que el correo sea válido.
+     */
+    generarEmailDocente(nombre, apePat, apeMat) {
+        const limpiar = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]/g, '');
+        const primerNombre = limpiar((nombre || '').trim().split(/\s+/)[0]);
+        if (!primerNombre) return '';
+        const iniciales = [apePat, apeMat].map(a => limpiar(a).charAt(0)).join('');
+        return `${primerNombre}${iniciales ? '.' + iniciales : ''}@xalapa.tecnm.mx`;
     },
 
     emailEstudiante(email) {

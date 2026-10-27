@@ -22,7 +22,7 @@ public class CorsConfig {
             public void addCorsMappings(CorsRegistry registry) {
                 registry.addMapping("/api/**") // Aplica solo a endpoints que inicien con /api/
                         .allowedOrigins("*") // En producción, especificar el dominio real para mayor seguridad
-                        .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS") // Métodos HTTP permitidos
+                        .allowedMethods("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS") // Métodos HTTP permitidos
                         .allowedHeaders("*"); // Permite cualquier cabecera
             }
         };

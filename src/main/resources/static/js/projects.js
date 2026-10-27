@@ -39,42 +39,43 @@ const Projects = {
             </div>
         `;
 
-        try {
-            const proyectos = await API.get('/proyectos?estado=activo');
-            const grid = document.getElementById('projects-grid');
+        // Ambas secciones se cargan en paralelo; un fallo en una no bloquea a la otra
+        const [sugeridos, concluidos] = await Promise.allSettled([
+            API.get('/proyectos/sugeridos'),
+            API.get('/proyectos?estado=finalizado&limit=3')
+        ]);
 
-            if (!proyectos || proyectos.length === 0) {
-                grid.innerHTML = `<div class="empty-state"><div class="empty-icon">📂</div><h3>No hay proyectos aún</h3><p>Sé el primero en publicar uno</p><a href="#/publicar" class="btn btn-primary">Publicar Proyecto</a></div>`;
-            } else {
-                grid.innerHTML = '';
-                // Filtramos mis propios proyectos del dashboard (ir a 'Mis Proyectos' para verlos)
-                const recomendados = proyectos.filter(p => p.directorId !== user.id);
-                
-                if (recomendados.length === 0) {
-                     grid.innerHTML = `<div class="empty-state"><div class="empty-icon">✨</div><h3>Todo al día</h3><p>Ya has visto todos los proyectos disponibles o eres el único autor por ahora.</p></div>`;
-                } else {
-                    recomendados.forEach(p => {
-                        const match = calcMatch(user.habilidades, p.habilidadesReq);
-                        grid.innerHTML += Projects.projectCardHTML(p.id, p, match);
-                    });
-                }
-            }
-        } catch (e) {
-            document.getElementById('projects-grid').innerHTML = `<div class="empty-state"><div class="empty-icon">⚠️</div><h3>Error al cargar</h3><p>${e.message}</p></div>`;
+        const grid = document.getElementById('projects-grid');
+        if (!grid) return; // El usuario navegó a otra vista mientras cargaba
+        if (sugeridos.status === 'rejected') {
+            grid.innerHTML = Projects.errorStateHTML(sugeridos.reason, 'Projects.renderDashboard()');
+        } else if (!sugeridos.value || sugeridos.value.length === 0) {
+            grid.innerHTML = user.rol === 'maestro'
+                ? `<div class="empty-state"><div class="empty-icon">🎓</div><h3>Sin proyectos que busquen asesor</h3><p>Aquí aparecerán los proyectos que soliciten un docente asesor.</p></div>`
+                : `<div class="empty-state"><div class="empty-icon">✨</div><h3>Todo al día</h3><p>No hay proyectos abiertos que coincidan contigo por ahora.</p><a href="#/publicar" class="btn btn-primary">Publicar Proyecto</a></div>`;
+        } else {
+            // El backend ya excluye propios, cerrados, vencidos y duplicados, y ordena por compatibilidad
+            grid.innerHTML = sugeridos.value
+                .map(s => Projects.projectCardHTML(s.proyecto.id, s.proyecto, s.match, s.solicitudEstado))
+                .join('');
         }
 
-        try {
-            const concluidos = await API.get('/proyectos?estado=finalizado&limit=3');
-            const gridC = document.getElementById('concluded-preview');
-            if (!concluidos || concluidos.length === 0) {
-                gridC.innerHTML = `<p class="text-dim" style="font-size:0.85rem;">Aún no hay proyectos concluidos</p>`;
-            } else {
-                gridC.innerHTML = '';
-                concluidos.forEach(p => { gridC.innerHTML += Projects.concludedCardHTML(p.id, p); });
-            }
-        } catch (e) {
-            document.getElementById('concluded-preview').innerHTML = '';
+        const gridC = document.getElementById('concluded-preview');
+        if (concluidos.status === 'rejected') {
+            gridC.innerHTML = `<p class="text-dim" style="font-size:0.85rem;">No se pudieron cargar los proyectos concluidos.</p>`;
+        } else if (!concluidos.value || concluidos.value.length === 0) {
+            gridC.innerHTML = `<p class="text-dim" style="font-size:0.85rem;">Aún no hay proyectos concluidos</p>`;
+        } else {
+            gridC.innerHTML = concluidos.value.map(p => Projects.concludedCardHTML(p.id, p)).join('');
         }
+    },
+
+    /**
+     * Bloque de error estándar con botón para reintentar la carga.
+     */
+    errorStateHTML(error, retryCall) {
+        return `<div class="empty-state"><div class="empty-icon">⚠️</div><h3>Error al cargar</h3><p>${escapeHtml(error && error.message)}</p>
+            <button class="btn btn-primary" onclick="${retryCall}">Reintentar</button></div>`;
     },
 
     renderSidebar(active) {
@@ -103,7 +104,21 @@ const Projects = {
         `;
     },
 
-    projectCardHTML(id, p, match) {
+    /**
+     * Botón de acción de una tarjeta sugerida según el rol y el estado de la solicitud.
+     * El clic no propaga para no abrir el detalle del proyecto.
+     */
+    cardActionHTML(id, solicitudEstado) {
+        if (App.currentUser.rol === 'maestro') {
+            return `<button class="btn btn-success btn-sm">👨‍🏫 Ver para asesorar</button>`;
+        }
+        if (solicitudEstado === 'pendiente') {
+            return `<button class="btn btn-secondary btn-sm" disabled onclick="event.stopPropagation()">✓ Enviado</button>`;
+        }
+        return `<button class="btn btn-primary btn-sm" onclick="event.stopPropagation(); Projects.enviarSolicitud(${Number(id)}, this)">🤝 Solicitar Match</button>`;
+    },
+
+    projectCardHTML(id, p, match, solicitudEstado) {
         const habilidades = typeof p.habilidadesReq === 'string' ? p.habilidadesReq.split(',') : (p.habilidadesReq || []);
         return `
             <div class="project-card" onclick="window.location.hash='#/proyecto/${id}'">
@@ -122,7 +137,7 @@ const Projects = {
                 <div class="card-tags">
                     ${habilidades.map(h => `<span class="tag tag-purple">${escapeHtml(h.trim())}</span>`).join('')}
                 </div>
-                <div class="card-actions"><button class="btn btn-success btn-sm">Ver Detalles</button></div>
+                <div class="card-actions">${Projects.cardActionHTML(id, solicitudEstado)}</div>
             </div>
         `;
     },
@@ -415,10 +430,12 @@ const Projects = {
                     grid.innerHTML += `
                         <div class="project-card" style="display:flex; flex-direction:column;">
                             <div class="card-top" style="margin-bottom:12px;">
-                                <span class="status-badge status-active">Activo</span>
+                                ${p.convocatoriaAbierta === false
+                                    ? '<span class="status-badge status-cerrada" title="El cupo del equipo está lleno">Cupo lleno</span>'
+                                    : '<span class="status-badge status-active">Activo</span>'}
                                 <div style="display:flex; gap:8px; margin-left:auto;">
                                     <button class="btn btn-sm btn-outline" onclick="window.location.hash='#/editar-proyecto/${p.id}'" title="Editar">✏️ Editar</button>
-                                    <button class="btn btn-sm btn-danger" onclick="Projects.confirmDelete(${p.id})" title="Eliminar">🗑️</button>
+                                    <button class="btn btn-sm btn-danger" onclick="Projects.confirmDelete(${p.id}, this)" title="Eliminar">🗑️</button>
                                 </div>
                             </div>
                             <h3>${escapeHtml(p.titulo)}</h3>
@@ -436,7 +453,8 @@ const Projects = {
                 });
             }
         } catch (e) {
-            document.getElementById('mis-proyectos-grid').innerHTML = `<p class="text-dim">Error: ${e.message}</p>`;
+            const grid = document.getElementById('mis-proyectos-grid');
+            if (grid) grid.innerHTML = Projects.errorStateHTML(e, 'Projects.renderMisProyectos()');
         }
     },
 
@@ -479,7 +497,7 @@ const Projects = {
                                         </div>
                                         <div class="input-group">
                                             <label>Fecha Límite <span class="required">*</span></label>
-                                            <input type="date" id="pub-fecha" class="input-field" value="${p.fechaLimite || ''}" required>
+                                            <input type="date" id="pub-fecha" class="input-field" value="${escapeHtml(p.fechaLimite || '')}" min="${new Date().toISOString().split('T')[0]}" required>
                                         </div>
                                     </div>
                                 </div>
@@ -541,22 +559,31 @@ const Projects = {
         }
     },
 
-    confirmDelete(id) {
-        if (confirm('⚠ ADVERTENCIA: ¿Estás seguro de que deseas eliminar este proyecto? Esta acción es irreversible. Se notificará automáticamente a todos los colaboradores y solicitantes que el proyecto ya no existe.')) {
-            Projects.handleEliminarProyecto(id);
-        }
+    async confirmDelete(id, btn) {
+        const ok = await confirmDialog({
+            title: '⚠️ Eliminar proyecto',
+            message: '¿Estás seguro de que deseas eliminar este proyecto? Esta acción es irreversible. Se notificará automáticamente a todos los colaboradores y solicitantes que el proyecto ya no existe.',
+            confirmText: 'Sí, eliminar',
+            variant: 'danger'
+        });
+        if (ok) await withLoading(btn, '⌛', () => Projects.handleEliminarProyecto(id));
     },
 
-    async handleAsesor(proyectoId) {
-        const user = App.currentUser;
-        try {
-            await API.patch(`/proyectos/${proyectoId}`, { 
-                asesorId: user.id, 
-                asesorNombre: user.nombre 
-            });
-            showToast('¡Te has unido como asesor!', 'success');
-            Projects.renderDetalle(proyectoId);
-        } catch (e) { showToast('Error: ' + e.message, 'error'); }
+    async handleAsesor(proyectoId, btn) {
+        const ok = await confirmDialog({
+            title: '👨‍🏫 Unirse como asesor',
+            message: 'Serás registrado como docente asesor de este proyecto. ¿Deseas continuar?',
+            confirmText: 'Unirme',
+            variant: 'success'
+        });
+        if (!ok) return;
+        await withLoading(btn, 'Uniéndote...', async () => {
+            try {
+                await API.post(`/proyectos/${proyectoId}/asesor`);
+                showToast('¡Te has unido como asesor!', 'success');
+                Projects.renderDetalle(proyectoId);
+            } catch (e) { showToast('Error: ' + e.message, 'error'); }
+        });
     },
 
     async handleEliminarProyecto(id) {
@@ -582,53 +609,36 @@ const Projects = {
             const isDirector = p.directorId === user.id;
             const habilidades = typeof p.habilidadesReq === 'string' ? p.habilidadesReq.split(',') : (p.habilidadesReq || []);
             const match = calcMatch(user.habilidades, habilidades);
+            const gestionaSolicitudes = isDirector && p.estado === 'activo';
 
-            let yaSolicito = false;
-            if (!isDirector) {
-                try { const mis = await API.get(`/solicitudes/check?proyectoId=${id}`); yaSolicito = mis.existe; } catch (e) { }
-            }
+            // Peticiones independientes en paralelo; si alguna falla se muestra la sección vacía
+            const vacio = Promise.resolve(null);
+            const [check, aceptados, pendientes, rechazados] = await Promise.all([
+                isDirector ? vacio : API.get(`/solicitudes/check?proyectoId=${id}`).catch(() => null),
+                API.get(`/solicitudes/proyecto/${id}?estado=aceptada`).catch(() => []),
+                gestionaSolicitudes ? API.get(`/solicitudes/proyecto/${id}?estado=pendiente`).catch(() => []) : vacio,
+                gestionaSolicitudes ? API.get(`/solicitudes/proyecto/${id}?estado=rechazada`).catch(() => []) : vacio
+            ]);
+            const miSolicitud = check && check.existe ? check.estado : null;
 
-            // Participantes aceptados
-            let participantesHTML = '';
-            try {
-                const parts = await API.get(`/solicitudes/proyecto/${id}?estado=aceptada`);
-                parts.forEach(s => {
-                    participantesHTML += `
-                        <div class="participant-item">
-                            <div class="participant-info">
-                                <div class="participant-avatar">${getInitials(s.solicitanteNombre)}</div>
-                                <div><strong>${escapeHtml(s.solicitanteNombre)}</strong><p class="text-dim" style="font-size:0.8rem;">${escapeHtml(s.solicitanteCarrera || '')}</p></div>
-                            </div>
-                            <div class="participant-actions">
-                                <button class="btn btn-sm btn-outline" onclick="window.location.hash='#/perfil/${s.solicitanteId}'">Ver Perfil</button>
-                                ${isDirector ? `<button class="btn btn-sm btn-secondary" onclick="window.location.hash='#/chat/${s.solicitanteId}'">💬</button>` : ''}
-                            </div>
-                        </div>`;
-                });
-            } catch (e) { }
+            const participantesHTML = (aceptados || []).map(s => `
+                <div class="participant-item">
+                    <div class="participant-info">
+                        <div class="participant-avatar">${getInitials(s.solicitanteNombre)}</div>
+                        <div><strong>${escapeHtml(s.solicitanteNombre)}</strong><p class="text-dim" style="font-size:0.8rem;">${escapeHtml(s.solicitanteCarrera || '')}</p></div>
+                    </div>
+                    <div class="participant-actions">
+                        <button class="btn btn-sm btn-outline" onclick="window.location.hash='#/perfil/${s.solicitanteId}'">Ver Perfil</button>
+                        ${isDirector ? `<button class="btn btn-sm btn-secondary" onclick="window.location.hash='#/chat/${s.solicitanteId}'">💬</button>` : ''}
+                    </div>
+                </div>`).join('');
 
-            // Solicitudes pendientes (director)
-            let pendientesHTML = '';
-            if (isDirector && p.estado === 'activo') {
-                try {
-                    const pend = await API.get(`/solicitudes/proyecto/${id}?estado=pendiente`);
-                    pend.forEach(s => {
-                        pendientesHTML += `
-                            <div class="solicitud-card">
-                                <div class="sol-left">
-                                    <div class="sol-avatar">${getInitials(s.solicitanteNombre)}</div>
-                                    <div class="sol-info"><h4>${escapeHtml(s.solicitanteNombre)}</h4><p>${escapeHtml(s.solicitanteCarrera || '')} — ${escapeHtml(s.solicitanteHabilidades || '')}</p></div>
-                                </div>
-                                <div class="sol-right">
-                                    <button class="btn btn-sm btn-outline" onclick="window.location.hash='#/perfil/${s.solicitanteId}'">Ver Perfil</button>
-                                    <button class="btn btn-sm btn-success" onclick="Projects.respondSolicitud(${s.id},'aceptada','${id}')">✓ Aceptar</button>
-                                    <button class="btn btn-sm btn-danger" onclick="Projects.respondSolicitud(${s.id},'rechazada','${id}')">✕ Rechazar</button>
-                                    <button class="btn btn-sm btn-secondary" onclick="window.location.hash='#/chat/${s.solicitanteId}'">💬</button>
-                                </div>
-                            </div>`;
-                    });
-                } catch (e) { }
-            }
+            const pendientesHTML = (pendientes || []).map(s => Projects.solicitudCardHTML(s, 'detalle')).join('');
+            // El director cuenta como integrante: equipo = director + colaboradores aceptados
+            const integrantes = (aceptados || []).length + 1;
+            const cupoLleno = p.convocatoriaAbierta === false;
+            // Con el cupo lleno no se puede deshacer un rechazo (el backend también lo impide)
+            const rechazadosHTML = (rechazados || []).map(s => Projects.solicitudCardHTML(s, 'detalle', !cupoLleno)).join('');
 
             app.innerHTML = `
                 <div class="dashboard-layout">
@@ -638,10 +648,14 @@ const Projects = {
                             <div class="form-header">
                                 <button class="back-btn" onclick="window.history.back()">←</button>
                                 <div><h2>${escapeHtml(p.titulo)}</h2><p class="text-dim">Publicado por ${escapeHtml(p.directorNombre || 'Director')}</p></div>
-                                <div style="margin-left:auto;"><span class="status-badge ${p.estado === 'activo' ? 'status-active' : 'status-finished'}">${p.estado}</span></div>
+                                <div style="margin-left:auto;display:flex;gap:6px;">
+                                    <span class="status-badge ${p.estado === 'activo' ? 'status-active' : 'status-finished'}">${escapeHtml(p.estado)}</span>
+                                    ${p.estado === 'activo' && cupoLleno ? '<span class="status-badge status-cerrada">Cupo lleno</span>' : ''}
+                                </div>
                             </div>
                             <div class="detail-info-grid mt-24">
-                                <div class="detail-info-item"><div class="info-label">Fecha Límite</div><div class="info-value">${p.fechaLimite || 'Sin definir'}</div></div>
+                                <div class="detail-info-item"><div class="info-label">Fecha Límite</div><div class="info-value">${escapeHtml(p.fechaLimite || 'Sin definir')}</div></div>
+                                <div class="detail-info-item"><div class="info-label">Integrantes</div><div class="info-value">${integrantes}${p.tamanoEquipo ? ' / ' + p.tamanoEquipo : ''}</div></div>
                                 <div class="detail-info-item"><div class="info-label">Asesor</div><div class="info-value">${p.asesorNombre ? '👨‍🏫 ' + escapeHtml(p.asesorNombre) : (p.necesitaAsesor ? '<span class="tag tag-outline">Requerido</span>' : 'No requerido')}</div></div>
                             </div>
                             ${match > 0 && !isDirector ? `<div class="card mb-24" style="text-align:center;"><h3 style="color:var(--neon-green)">🎯 ${match}% de compatibilidad con tus habilidades</h3></div>` : ''}
@@ -649,37 +663,162 @@ const Projects = {
                             <div class="card mb-24"><h3 style="margin-bottom:12px;">🛠 Habilidades Requeridas</h3><div class="tags-container">${habilidades.map(h => `<span class="tag tag-purple">${escapeHtml(h.trim())}</span>`).join('')}</div></div>
                             ${p.resultadoResumen ? `<div class="card mb-24"><h3 style="margin-bottom:12px;">🏆 Resultados</h3><p class="text-dim" style="line-height:1.7;">${escapeHtml(p.resultadoResumen)}</p>${p.resultadoCalificacion ? `<p style="margin-top:10px">⭐ Calificación: <strong>${escapeHtml(p.resultadoCalificacion)}</strong></p>` : ''}${p.resultadoConclusiones ? `<p style="margin-top:8px" class="text-dim">${escapeHtml(p.resultadoConclusiones)}</p>` : ''}</div>` : ''}
                             <div class="card mb-24"><h3 style="margin-bottom:12px;">👥 Participantes</h3><div class="participants-list">${participantesHTML || '<p class="text-dim" style="font-size:0.85rem;">Aún no hay participantes aceptados</p>'}</div></div>
-                            ${isDirector && pendientesHTML ? `<div class="card mb-24"><h3 style="margin-bottom:12px;">📩 Solicitudes Pendientes</h3>${pendientesHTML}</div>` : ''}
+                            ${pendientesHTML ? `<div class="card mb-24"><h3 style="margin-bottom:12px;">📩 Solicitudes Pendientes</h3>${pendientesHTML}</div>` : ''}
+                            ${rechazadosHTML ? `<div class="card mb-24"><h3 style="margin-bottom:12px;">🚫 Solicitudes Rechazadas</h3>${rechazadosHTML}</div>` : ''}
                             <div class="form-actions">
-                                ${!isDirector && !yaSolicito && p.estado === 'activo' ? `<button class="btn btn-primary btn-full" onclick="Projects.enviarSolicitud(${id})">🤝 Solicitar Match</button>` : ''}
-                                ${!isDirector && yaSolicito ? `<button class="btn btn-secondary btn-full" disabled>✓ Solicitud enviada</button>` : ''}
-                                ${!isDirector && !p.asesorId && p.necesitaAsesor && user.rol === 'maestro' ? `<button class="btn btn-success btn-full" onclick="Projects.handleAsesor(${id})">👨‍🏫 Unirse como Asesor</button>` : ''}
-                                ${isDirector && p.estado === 'activo' ? `<button class="btn btn-success btn-full" onclick="window.location.hash='#/finalizar/${id}'">🏁 Finalizar Proyecto</button>` : ''}
+                                ${Projects.detalleActionsHTML(p, user, isDirector, miSolicitud)}
                             </div>
                         </div>
                     </div>
                 </div>`;
         } catch (e) {
-            app.innerHTML = `<div class="auth-page"><div class="auth-card text-center"><h2>Error</h2><p class="text-dim">${e.message}</p><a href="#/dashboard" class="btn btn-primary mt-16">Volver</a></div></div>`;
+            app.innerHTML = `<div class="auth-page"><div class="auth-card text-center"><h2>Error</h2><p class="text-dim">${escapeHtml(e.message)}</p><a href="#/dashboard" class="btn btn-primary mt-16">Volver</a></div></div>`;
         }
     },
 
-    // Envía una solicitud de match al director del proyecto
-    async enviarSolicitud(proyectoId) {
-        try {
-            await API.post('/solicitudes', { proyectoId });
-            showToast('¡Solicitud enviada!', 'success');
-            Projects.renderDetalle(proyectoId);
-        } catch (e) { showToast('Error: ' + e.message, 'error'); }
+    /**
+     * Botones de acción del detalle según rol, propiedad del proyecto y estado de la solicitud.
+     */
+    detalleActionsHTML(p, user, isDirector, miSolicitud) {
+        const id = Number(p.id);
+        if (isDirector) {
+            return p.estado === 'activo'
+                ? `<button class="btn btn-success btn-full" onclick="window.location.hash='#/finalizar/${id}'">🏁 Finalizar Proyecto</button>`
+                : '';
+        }
+        if (user.rol === 'maestro') {
+            return !p.asesorId && p.necesitaAsesor && p.estado === 'activo'
+                ? `<button class="btn btn-success btn-full" onclick="Projects.handleAsesor(${id}, this)">👨‍🏫 Unirse como Asesor</button>`
+                : '';
+        }
+        if (miSolicitud === 'pendiente') return `<button class="btn btn-secondary btn-full" disabled>✓ Enviado</button>`;
+        if (miSolicitud === 'aceptada') return `<button class="btn btn-secondary btn-full" disabled>✓ Ya formas parte del equipo</button>`;
+        if (miSolicitud === 'rechazada') return `<button class="btn btn-secondary btn-full" disabled>Solicitud no aceptada</button>`;
+        if (p.estado !== 'activo') return '';
+        if (p.convocatoriaAbierta === false) return `<button class="btn btn-secondary btn-full" disabled>🔒 Convocatoria cerrada: cupo lleno</button>`;
+        return `<button class="btn btn-primary btn-full" onclick="Projects.enviarSolicitud(${id}, this)">🤝 Solicitar Match</button>`;
     },
 
-    // Responde a una solicitud (Aceptar/Rechazar) - Solo para directores
-    async respondSolicitud(solId, estado, proyectoId) {
+    /**
+     * Tarjeta de una solicitud recibida con las acciones válidas para su estado.
+     * @param {string} contexto - 'detalle' o 'recibidas': indica qué vista recargar tras responder.
+     * @param {boolean} [permiteDeshacer=true] - false si se sabe que la convocatoria está cerrada.
+     */
+    solicitudCardHTML(s, contexto, permiteDeshacer = true) {
+        const activa = s.proyectoEstado === 'activo';
+        const nombre = escapeHtml(JSON.stringify(s.solicitanteNombre || 'el solicitante'));
+        const args = `${Number(s.id)}, ${Number(s.proyectoId)}, '${contexto}', ${nombre}, this`;
+        let acciones = '';
+        if (s.estado === 'pendiente' && activa) {
+            acciones = `
+                <button class="btn btn-sm btn-success" onclick="Projects.respondSolicitud('aceptada', ${args})">✓ Aceptar</button>
+                <button class="btn btn-sm btn-danger" onclick="Projects.respondSolicitud('rechazada', ${args})">✕ Rechazar</button>`;
+        } else if (s.estado === 'rechazada' && activa && permiteDeshacer) {
+            acciones = `<button class="btn btn-sm btn-outline" onclick="Projects.respondSolicitud('pendiente', ${args})">↩ Deshacer rechazo</button>`;
+        }
+        return `
+            <div class="solicitud-card">
+                <div class="sol-left">
+                    <div class="sol-avatar">${getInitials(s.solicitanteNombre)}</div>
+                    <div class="sol-info"><h4>${escapeHtml(s.solicitanteNombre)}</h4><p>${escapeHtml(s.solicitanteCarrera || '')} — ${escapeHtml(s.solicitanteHabilidades || '')}</p></div>
+                </div>
+                <div class="sol-right">
+                    ${contexto === 'recibidas' ? `<span class="status-badge status-${escapeHtml(s.estado)}">${escapeHtml(s.estado)}</span>` : ''}
+                    <button class="btn btn-sm btn-outline" onclick="window.location.hash='#/perfil/${s.solicitanteId}'">Ver Perfil</button>
+                    ${acciones}
+                    <button class="btn btn-sm btn-secondary" onclick="window.location.hash='#/chat/${s.solicitanteId}'">💬</button>
+                </div>
+            </div>`;
+    },
+
+    /**
+     * Envía una solicitud de match. Tras el éxito el botón queda como "✓ Enviado" (deshabilitado)
+     * sin recargar la vista, tanto en el dashboard como en el detalle.
+     */
+    async enviarSolicitud(proyectoId, btn) {
+        await withLoading(btn, 'Enviando...', async () => {
+            try {
+                await API.post('/solicitudes', { proyectoId });
+                showToast('¡Solicitud enviada!', 'success');
+                Projects.markAsSent(btn);
+            } catch (e) {
+                if (e.status === 409) {
+                    // Ya existía una solicitud (p. ej. enviada desde otra pestaña): reflejarlo en el botón
+                    Projects.markAsSent(btn);
+                }
+                showToast('Error: ' + e.message, 'error');
+            }
+        });
+    },
+
+    markAsSent(btn) {
+        if (!btn) return;
+        btn.textContent = '✓ Enviado';
+        btn.disabled = true;
+        btn.classList.remove('btn-primary');
+        btn.classList.add('btn-secondary');
+        btn.removeAttribute('onclick');
+    },
+
+    _respuestaTextos: {
+        aceptada: { title: '✓ Aceptar solicitud', verbo: 'aceptar', confirm: 'Sí, aceptar', variant: 'success',
+            extra: ' Se le notificará por chat. Si con esta aceptación se completa el cupo, la convocatoria se cerrará automáticamente y las solicitudes pendientes se rechazarán.' },
+        rechazada: { title: '✕ Rechazar solicitud', verbo: 'rechazar', confirm: 'Sí, rechazar', variant: 'danger',
+            extra: ' Podrás deshacer el rechazo mientras la convocatoria siga abierta.' },
+        pendiente: { title: '↩ Deshacer rechazo', verbo: 'volver a poner en revisión', confirm: 'Deshacer rechazo', variant: 'primary',
+            extra: ' La solicitud regresará a "pendiente".' }
+    },
+
+    /**
+     * Acepta, rechaza o deshace el rechazo de una solicitud (solo directores), previa confirmación.
+     * Tras un rechazo se ofrece "Deshacer" en la notificación.
+     */
+    async respondSolicitud(estado, solId, proyectoId, contexto, nombre, btn) {
+        const t = Projects._respuestaTextos[estado];
+        if (!t) return;
+        const ok = await confirmDialog({
+            title: t.title,
+            message: `¿Deseas ${t.verbo} la solicitud de ${nombre}?${t.extra}`,
+            confirmText: t.confirm,
+            variant: t.variant
+        });
+        if (!ok) return;
+
+        await withLoading(btn, '⌛', async () => {
+            try {
+                await API.put(`/solicitudes/${solId}`, { estado });
+                const mensajes = { aceptada: 'Solicitud aceptada ✓', rechazada: 'Solicitud rechazada', pendiente: 'Rechazo deshecho: la solicitud vuelve a estar pendiente' };
+                const undo = estado === 'rechazada'
+                    ? { label: 'Deshacer', onClick: () => Projects.deshacerRechazo(solId, proyectoId, contexto) }
+                    : null;
+                showToast(mensajes[estado], estado === 'aceptada' ? 'success' : 'info', undo);
+                Projects.refreshSolicitudes(contexto, proyectoId);
+            } catch (e) {
+                showToast('Error: ' + e.message, 'error');
+                Projects.refreshSolicitudes(contexto, proyectoId); // El estado pudo cambiar (p. ej. cupo lleno)
+            }
+        });
+    },
+
+    /**
+     * Deshacer inmediato desde la notificación (sin modal: la acción la acaba de pedir el usuario).
+     */
+    async deshacerRechazo(solId, proyectoId, contexto) {
         try {
-            await API.put(`/solicitudes/${solId}`, { estado });
-            showToast(`Solicitud ${estado === 'aceptada' ? 'aceptada ✓' : 'rechazada ✕'}`, estado === 'aceptada' ? 'success' : 'info');
+            await API.put(`/solicitudes/${solId}`, { estado: 'pendiente' });
+            showToast('Rechazo deshecho: la solicitud vuelve a estar pendiente', 'success');
+        } catch (e) {
+            showToast('Error: ' + e.message, 'error');
+        }
+        Projects.refreshSolicitudes(contexto, proyectoId);
+    },
+
+    refreshSolicitudes(contexto, proyectoId) {
+        if (contexto === 'recibidas') {
+            if (document.getElementById('sol-content')) Projects.loadSolRecibidas();
+        } else if (App.currentView === '/proyecto') {
             Projects.renderDetalle(proyectoId);
-        } catch (e) { showToast('Error: ' + e.message, 'error'); }
+        }
     },
 
     // ==========================================
@@ -746,7 +885,7 @@ const Projects = {
                     </div>
                 </div>
             `).join('');
-        } catch (e) { container.innerHTML = `<p class="text-dim">Error: ${e.message}</p>`; }
+        } catch (e) { container.innerHTML = Projects.errorStateHTML(e, 'Projects.loadSolEnviadas()'); }
     },
 
     async loadSolRecibidas() {
@@ -771,30 +910,11 @@ const Projects = {
                 <div class="solicitud-group">
                     <div class="group-header">📁 ${escapeHtml(group.titulo)}</div>
                     <div class="group-items">
-                        ${group.items.map(s => `
-                            <div class="solicitud-card">
-                                <div class="sol-left">
-                                    <div class="sol-avatar">${getInitials(s.solicitanteNombre)}</div>
-                                    <div class="sol-info">
-                                        <h4>${escapeHtml(s.solicitanteNombre)}</h4>
-                                        <p>${escapeHtml(s.solicitanteCarrera || '')} — ${escapeHtml(s.solicitanteHabilidades || '')}</p>
-                                    </div>
-                                </div>
-                                <div class="sol-right">
-                                    <span class="status-badge status-${s.estado}">${s.estado}</span>
-                                    <button class="btn btn-sm btn-outline" onclick="window.location.hash='#/perfil/${s.solicitanteId}'">Perfil</button>
-                                    ${s.estado === 'pendiente' && s.proyectoEstado === 'activo' ? `
-                                        <button class="btn btn-sm btn-success" onclick="Projects.respondSolicitud(${s.id},'aceptada','${s.proyectoId}');setTimeout(()=>Projects.loadSolRecibidas(),500)">✓</button>
-                                        <button class="btn btn-sm btn-danger" onclick="Projects.respondSolicitud(${s.id},'rechazada','${s.proyectoId}');setTimeout(()=>Projects.loadSolRecibidas(),500)">✕</button>
-                                        <button class="btn btn-sm btn-secondary" onclick="window.location.hash='#/chat/${s.solicitanteId}'">💬</button>
-                                    ` : ''}
-                                </div>
-                            </div>
-                        `).join('')}
+                        ${group.items.map(s => Projects.solicitudCardHTML(s, 'recibidas')).join('')}
                     </div>
                 </div>
             `).join('');
-        } catch (e) { container.innerHTML = `<p class="text-dim">Error: ${e.message}</p>`; }
+        } catch (e) { container.innerHTML = Projects.errorStateHTML(e, 'Projects.loadSolRecibidas()'); }
     },
 
     // ==========================================
@@ -906,8 +1026,8 @@ const Projects = {
 
         if (!resumen) { showToast('Escribe un resumen', 'error'); return; }
 
-        // Validación de profanidad centralizada
-        if (ProfanityFilter.isBad(resumen) || ProfanityFilter.isBad(conclusiones) || ProfanityFilter.isBad(calificacion)) {
+        // Validación de profanidad centralizada (antes llamaba a un ProfanityFilter inexistente y fallaba)
+        if ([resumen, conclusiones, calificacion].some(t => Validators.contieneProfanidad(t))) {
             showToast('El reporte contiene lenguaje inapropiado', 'error');
             return;
         }
@@ -915,11 +1035,19 @@ const Projects = {
         // Validar reseñas
         for (const uid of Object.keys(Projects._evalData)) {
             const resena = document.getElementById(`eval-resena-${uid}`)?.value?.trim() || '';
-            if (ProfanityFilter.isBad(resena)) {
+            if (Validators.contieneProfanidad(resena)) {
                 showToast(`La reseña para un colaborador contiene lenguaje inapropiado`, 'error');
                 return;
             }
         }
+
+        const ok = await confirmDialog({
+            title: '🏁 Finalizar proyecto',
+            message: 'El proyecto dejará de recibir solicitudes y se publicará en Concluidos junto con las evaluaciones. Esta acción no se puede deshacer.',
+            confirmText: 'Finalizar',
+            variant: 'success'
+        });
+        if (!ok) return;
 
         btn.disabled = true; btn.textContent = 'Finalizando...';
         try {
@@ -929,17 +1057,31 @@ const Projects = {
                 resultadoTipo: tipo,
                 resultadoConclusiones: conclusiones
             });
-            // Guardar evaluaciones
-            for (const uid of Object.keys(Projects._evalData)) {
-                const ev = Projects._evalData[uid];
-                const resena = document.getElementById(`eval-resena-${uid}`)?.value?.trim() || '';
-                if (ev.estrellas > 0) {
+        } catch (e) {
+            showToast('Error: ' + e.message, 'error');
+            btn.disabled = false; btn.textContent = '🏁 Finalizar y Publicar';
+            return;
+        }
+
+        // El proyecto ya quedó finalizado: un fallo en una evaluación no debe permitir "finalizar" de nuevo
+        let fallidas = 0;
+        for (const uid of Object.keys(Projects._evalData)) {
+            const ev = Projects._evalData[uid];
+            const resena = document.getElementById(`eval-resena-${uid}`)?.value?.trim() || '';
+            if (ev.estrellas > 0) {
+                try {
                     await API.post('/evaluaciones', { proyectoId, evaluadoId: parseInt(uid), estrellas: ev.estrellas, etiquetas: ev.etiquetas, resena });
+                } catch (e) {
+                    fallidas++;
                 }
             }
+        }
+        if (fallidas > 0) {
+            showToast(`Proyecto finalizado, pero ${fallidas} evaluación(es) no se pudieron guardar.`, 'error');
+        } else {
             showToast('¡Proyecto finalizado y evaluado!', 'success');
-            window.location.hash = '#/dashboard';
-        } catch (e) { showToast('Error: ' + e.message, 'error'); btn.disabled = false; btn.textContent = '🏁 Finalizar y Publicar'; }
+        }
+        window.location.hash = '#/dashboard';
     },
 
     // ==========================================
@@ -957,7 +1099,10 @@ const Projects = {
             const pros = await API.get(`/proyectos?estado=finalizado&involvedUserId=${user.id}`);
             const grid = document.getElementById('concluded-grid');
             if (!pros || pros.length === 0) { grid.innerHTML = `<div class="empty-state"><div class="empty-icon">🏆</div><h3>Aún no tienes proyectos concluidos</h3><p>Participa en proyectos para verlos aquí al finalizar.</p></div>`; return; }
-            grid.innerHTML = ''; pros.forEach(p => { grid.innerHTML += Projects.concludedCardHTML(p.id, p); });
-        } catch (e) { document.getElementById('concluded-grid').innerHTML = `<div class="empty-state"><h3>Error</h3><p class="text-dim">${e.message}</p></div>`; }
+            grid.innerHTML = pros.map(p => Projects.concludedCardHTML(p.id, p)).join('');
+        } catch (e) {
+            const grid = document.getElementById('concluded-grid');
+            if (grid) grid.innerHTML = Projects.errorStateHTML(e, 'Projects.renderConcluidos()');
+        }
     }
 };

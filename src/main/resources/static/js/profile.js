@@ -79,7 +79,7 @@ const Profile = {
                                 <button class="back-btn" onclick="window.history.back()" style="position:absolute; top:20px; left:20px; background:rgba(255,255,255,0.1); border:none; color:white; width:40px; height:40px; border-radius:50%; cursor:pointer; display:flex; align-items:center; justify-content:center; font-size:1.2rem; z-index:10; transition: background 0.3s;" onmouseover="this.style.background='rgba(255,255,255,0.2)'" onmouseout="this.style.background='rgba(255,255,255,0.1)'">←</button>
                                 <div class="profile-avatar-lg">${getInitials(profile.nombre)}</div>
                                 <h2>${escapeHtml(profile.nombre)}</h2>
-                                <p class="profile-subtitle">${escapeHtml(profile.carrera || '')} ${profile.semestre ? '• ' + profile.semestre + '° Semestre' : ''} ${profile.rol === 'maestro' ? '• 🎓 Maestro' : ''}</p>
+                                <p class="profile-subtitle">${escapeHtml(profile.carrera || '')} ${/^\d+$/.test(profile.semestre || '') ? '• ' + profile.semestre + '° Semestre' : (profile.semestre === 'egresado' ? '• Egresado' : '')} ${profile.rol === 'maestro' ? '• 🎓 Docente' : '• 🎒 Alumno'}</p>
                                 <p class="profile-email">${escapeHtml(profile.email || '')}</p>
                                 ${profile.matricula ? `<p class="profile-email">Matrícula: ${escapeHtml(profile.matricula)}</p>` : ''}
                                 <div class="profile-stats">
@@ -109,7 +109,7 @@ const Profile = {
                     </div>
                 </div>`;
         } catch (e) {
-            app.innerHTML = `<div class="auth-page"><div class="auth-card text-center"><h2>Error</h2><p class="text-dim">${e.message}</p><a href="#/dashboard" class="btn btn-primary mt-16">Volver</a></div></div>`;
+            app.innerHTML = `<div class="auth-page"><div class="auth-card text-center"><h2>Error</h2><p class="text-dim">${escapeHtml(e.message)}</p><a href="#/dashboard" class="btn btn-primary mt-16">Volver</a></div></div>`;
         }
     },
 
@@ -188,7 +188,7 @@ const Profile = {
                             <input type="text" id="edit-skill-input" class="input-field" placeholder="O escribe una habilidad personalizada..." onkeydown="if(event.key==='Enter'){event.preventDefault();Profile._addEditSkill();}">
                             <button class="btn btn-primary btn-sm" onclick="Profile._addEditSkill()">+</button>
                         </div>
-                        <div id="edit-skills-tags" class="tags-container mt-12">${Profile._editSkills.map(s => `<span class="tag tag-purple tag-removable" onclick="Profile._removeEditSkill('${s}')">${s} ✕</span>`).join('')}</div>
+                        <div id="edit-skills-tags" class="tags-container mt-12">${Profile._editSkillTagsHTML()}</div>
                     </div>
                 </div>
 
@@ -234,11 +234,11 @@ const Profile = {
     _addEditSkill() { 
         const input = document.getElementById('edit-skill-input'); 
         const s = input.value.trim(); 
-        if (s && !Profile._editSkills.includes(s)) { 
-            Profile._editSkills.push(s); 
-            Profile._renderEditSkillTags(); 
-        } 
-        input.value = ''; 
+        if (s && !Profile._editSkills.some(x => x.toLowerCase() === s.toLowerCase())) {
+            Profile._editSkills.push(s);
+            Profile._renderEditSkillTags();
+        }
+        input.value = '';
         input.focus(); 
     },
     
@@ -255,16 +255,24 @@ const Profile = {
     /**
      * Elimina una habilidad de la lista temporal de edición.
      */
-    _removeEditSkill(s) { 
-        Profile._editSkills = Profile._editSkills.filter(x => x !== s); 
-        Profile._renderEditSkillTags(); 
+    _removeEditSkill(index) {
+        Profile._editSkills = Profile._editSkills.filter((_, i) => i !== index);
+        Profile._renderEditSkillTags();
     },
     
     /**
      * Renderiza en el DOM la lista actual de etiquetas de habilidades en edición.
      */
     _renderEditSkillTags() { 
-        document.getElementById('edit-skills-tags').innerHTML = Profile._editSkills.map(s => `<span class="tag tag-purple tag-removable" onclick="Profile._removeEditSkill('${s}')">${s} ✕</span>`).join(''); 
+        document.getElementById('edit-skills-tags').innerHTML = Profile._editSkillTagsHTML();
+    },
+
+    /**
+     * HTML de las etiquetas en edición. Se eliminan por índice y el texto se escapa,
+     * así una habilidad personalizada con comillas o '<' no rompe la vista.
+     */
+    _editSkillTagsHTML() {
+        return Profile._editSkills.map((s, i) => `<span class="tag tag-purple tag-removable" onclick="Profile._removeEditSkill(${i})">${escapeHtml(s)} ✕</span>`).join('');
     },
 
     /**

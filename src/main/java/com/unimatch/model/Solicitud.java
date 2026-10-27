@@ -21,6 +21,10 @@ import java.time.LocalDateTime;
 @AllArgsConstructor
 public class Solicitud {
 
+    public static final String PENDIENTE = "pendiente";
+    public static final String ACEPTADA = "aceptada";
+    public static final String RECHAZADA = "rechazada";
+
     // ID único de la solicitud
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
