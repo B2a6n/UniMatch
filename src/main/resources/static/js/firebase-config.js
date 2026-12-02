@@ -382,6 +382,24 @@ function escapeHtml(str) {
         .replace(/'/g, '&#39;');
 }
 
+// Prefijos Base64 de los bytes iniciales de cada formato de imagen permitido en el chat
+const FIRMAS_IMAGEN = [
+    ['/9j/', 'image/jpeg'],
+    ['iVBORw0KGgo', 'image/png'],
+    ['R0lGOD', 'image/gif'],
+    ['UklGR', 'image/webp']
+];
+
+/**
+ * Construye el data URL de una imagen del chat solo si es Base64 estricto de un formato permitido.
+ * Devuelve null en cualquier otro caso (p. ej. texto con comillas o etiquetas inyectadas).
+ */
+function imagenDataUrl(base64) {
+    if (typeof base64 !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) return null;
+    const firma = FIRMAS_IMAGEN.find(([prefijo]) => base64.startsWith(prefijo));
+    return firma ? `data:${firma[1]};base64,${base64}` : null;
+}
+
 // Validaciones: Colección de utilidades para verificar inputs del usuario
 const Validators = {
     soloLetras(str) {
