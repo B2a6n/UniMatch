@@ -10,6 +10,7 @@ import com.unimatch.exception.ApiException;
 import com.unimatch.model.*;
 import com.unimatch.repository.*;
 import com.unimatch.service.AuthTokenService;
+import com.unimatch.service.ImagenChat;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 import java.time.LocalDateTime;
@@ -88,6 +89,10 @@ public class ChatController {
         if (m.getContenido() != null && m.getContenido().length() > MAX_CONTENIDO) {
             throw ApiException.badRequest("El mensaje es demasiado largo (máx. " + MAX_CONTENIDO + " caracteres).");
         }
+
+        // Solo los mensajes de imagen conservan imagenBase64, y únicamente si es una imagen válida
+        // (evita XSS almacenado: el frontend la muestra como data URL)
+        m.setImagenBase64(esImagen ? ImagenChat.validar(m.getImagenBase64()) : null);
 
         // El remitente siempre es el usuario autenticado; id, fecha y leído los fija el servidor
         m.setId(null);

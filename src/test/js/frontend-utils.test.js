@@ -32,7 +32,7 @@ function loadFrontend({ fetchImpl } = {}) {
     vm.createContext(context);
     const exported = vm.runInContext(
         fs.readFileSync(SCRIPT, 'utf8') +
-        '\n;({ API, Validators, calcMatch, escapeHtml, getInitials, normalizeSkills })',
+        '\n;({ API, Validators, calcMatch, escapeHtml, getInitials, normalizeSkills, imagenDataUrl })',
         context
     );
     // showToast se reemplaza para registrar los mensajes sin DOM
@@ -107,6 +107,16 @@ test('escapeHtml escapa también comillas para atributos', () => {
     assert.equal(escapeHtml(`<img src=x onerror="a('b')">`), '&lt;img src=x onerror=&quot;a(&#39;b&#39;)&quot;&gt;');
     assert.equal(escapeHtml(0), '0');
     assert.equal(escapeHtml(null), '');
+});
+
+test('imagenDataUrl detecta el formato real y rechaza Base64 con marcado inyectado', () => {
+    const { imagenDataUrl } = loadFrontend();
+    assert.equal(imagenDataUrl('iVBORw0KGgoAAAAN'), 'data:image/png;base64,iVBORw0KGgoAAAAN');
+    assert.equal(imagenDataUrl('/9j/4AAQ'), 'data:image/jpeg;base64,/9j/4AAQ');
+    assert.equal(imagenDataUrl('x" onerror="alert(1)'), null);
+    assert.equal(imagenDataUrl('iVBORw0KGgo" onerror="alert(1)'), null);
+    assert.equal(imagenDataUrl('PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+'), null); // <svg onload=alert(1)>
+    assert.equal(imagenDataUrl(null), null);
 });
 
 test('getInitials tolera espacios dobles y nombres de una palabra', () => {

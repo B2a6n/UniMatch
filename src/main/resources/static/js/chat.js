@@ -143,19 +143,42 @@ const Chat = {
 
             const wasAtBottom = messagesContainer.scrollTop + messagesContainer.clientHeight >= messagesContainer.scrollHeight - 50;
 
-            messagesContainer.innerHTML = mensajes.map(m => {
-                const isSent = m.remitenteId === user.id;
-                let content = '';
-                if (m.tipo === 'imagen' && m.imagenBase64) {
-                    content = `<img src="data:image/jpeg;base64,${m.imagenBase64}" alt="Imagen" style="max-width:250px;border-radius:8px;">`;
-                } else {
-                    content = escapeHtml(m.contenido);
-                }
-                return `<div class="message ${isSent ? 'sent' : 'received'}">${content}<span class="msg-time">${formatTime(m.fecha)}</span></div>`;
-            }).join('');
+            messagesContainer.replaceChildren(...mensajes.map(m => Chat.messageElement(m, user.id)));
 
             if (wasAtBottom) messagesContainer.scrollTop = messagesContainer.scrollHeight;
         } catch (e) { console.error('Chat error:', e); }
+    },
+
+    /**
+     * Construye la burbuja de un mensaje con nodos del DOM (sin innerHTML): el contenido que viene
+     * del servidor nunca se interpreta como HTML. Las imágenes solo se muestran si imagenDataUrl
+     * confirma que son Base64 válido de un formato permitido.
+     * @param {Object} m - Mensaje recibido de la API.
+     * @param {number} myId - ID del usuario autenticado.
+     */
+    messageElement(m, myId) {
+        const burbuja = document.createElement('div');
+        burbuja.className = `message ${m.remitenteId === myId ? 'sent' : 'received'}`;
+
+        if (m.tipo === 'imagen') {
+            const src = imagenDataUrl(m.imagenBase64);
+            if (src) {
+                const img = document.createElement('img');
+                img.src = src;
+                img.alt = 'Imagen';
+                burbuja.appendChild(img);
+            } else {
+                burbuja.appendChild(document.createTextNode('Imagen no disponible'));
+            }
+        } else {
+            burbuja.appendChild(document.createTextNode(m.contenido || ''));
+        }
+
+        const hora = document.createElement('span');
+        hora.className = 'msg-time';
+        hora.textContent = formatTime(m.fecha);
+        burbuja.appendChild(hora);
+        return burbuja;
     },
 
     /**
